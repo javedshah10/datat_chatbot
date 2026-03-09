@@ -29,6 +29,7 @@ def _extract_json(content: str) -> Dict[str, Any]:
 
 async def call_groq_stage_a(
     question: str,
+    question_language: str,
     table_name: str,
     columns: List[Dict[str, str]],
     sample_rows: List[Dict[str, Any]],
@@ -46,12 +47,14 @@ async def call_groq_stage_a(
         max_cols=max_cols,
         min_charts=min_charts,
         max_charts=max_charts,
+        question_language=question_language,
     )
     if strict_retry:
         sys_prompt += "\nExtra strict mode: avoid complex SQL; prefer simple aggregates with explicit aliases."
 
     user_prompt = {
         "question": question,
+        "question_language": question_language,
         "schema": columns,
         "sample_rows": sample_rows,
     }
@@ -61,7 +64,7 @@ async def call_groq_stage_a(
         "temperature": 0.1,
         "messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": json.dumps(user_prompt)},
+            {"role": "user", "content": json.dumps(user_prompt, default=str)},
         ],
     }
 
@@ -106,7 +109,8 @@ async def regenerate_chart_specs(
                     {
                         "existing_chart_specs": [c.model_dump() for c in existing_specs],
                         "result_columns": result_columns,
-                    }
+                    },
+                    default=str,
                 ),
             },
         ],
@@ -148,7 +152,8 @@ async def call_openai_summary(
                         "question": question,
                         "result_columns": result_columns,
                         "result_rows": result_rows,
-                    }
+                    },
+                    default=str,
                 ),
             },
         ],

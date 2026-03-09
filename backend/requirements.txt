@@ -7,3 +7,5 @@ psycopg[binary]==3.2.4
 httpx==0.28.1
 sqlglot==26.6.0
 python-dotenv==1.0.1
+python-multipart==0.0.9
+fireducks==1.4.4
