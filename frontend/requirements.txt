@@ -2,3 +2,4 @@ streamlit==1.42.0
 plotly==6.0.0
 pandas==2.2.3
 requests==2.32.3
+fireducks==1.4.4

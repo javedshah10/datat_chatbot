@@ -1,12 +1,7 @@
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.venv/
-.env
-.DS_Store
-.pytest_cache/
-.mypy_cache/
-.streamlit/secrets.toml
 nohup.out
 run_logs/
+supabase/
+shared/
+start_isolated.sh
+__pycache__/
+.env
