@@ -1,147 +1,225 @@
-# Data Chatbot MVP (TEST MODE)
+# Data Chatbot MVP
 
-MVP implementation for NL-to-SQL analytics chatbot with:
-- Backend: FastAPI (Render.com)
-- Frontend: Streamlit (Streamlit Cloud)
+Natural-language analytics app that converts user questions into safe SQL, executes on Supabase Postgres, and returns:
+- table results,
+- charts,
+- narrative insights.
+
+## Stack
+- Frontend: Streamlit (`frontend/app.py`)
+- Backend: FastAPI (`backend/app/main.py`)
 - Database: Supabase Postgres
-- AI: Groq Kimi K2 0905 (SQL + chart planning) + OpenAI GPT-4o (final summary)
+- SQL/Chart planning: provider-selectable (`backend/app/llm.py`)
+- Narrative summary: provider-selectable (`backend/app/llm.py`)
 
-This repo is intentionally in **TEST MODE**:
-- Uploads are disabled via feature flag.
-- Users choose from preloaded Supabase datasets.
-
-## Repo Structure
-
-- `backend/` FastAPI API and orchestration
-- `frontend/` Streamlit app
-- `shared/` shared contracts and prompt templates
+## Repository Structure
+- `backend/` API, orchestration, DB logic
+- `frontend/` Streamlit UI
+- `shared/` contracts and prompt templates
 - `supabase/migrations/` SQL migrations
-- `supabase/seeds/` seed SQL for metadata and optional demo tables
-- `.env.example` environment template
+- `supabase/seeds/` seed metadata/demo data
+- `TECH_SPEC.md` detailed technical specification
 
-## Implemented Endpoints
-
+## Current API Endpoints
 - `GET /health`
 - `GET /datasets`
-- `GET /datasets/{id}/schema`
-- `POST /ask`
+- `GET /datasets/{dataset_id}/schema`
+- `GET /datasets/{dataset_id}/download`
 - `GET /history?dataset_id=...&limit=...`
+- `GET /history/{interaction_id}`
+- `GET /kpi`
+- `POST /ask`
+- `POST /ask/stream`
 - `POST /feedback`
+- `POST /datasets/upload`
+- `PUT /datasets/{dataset_id}/columns`
+- `POST /auth/login`
+- `DELETE /datasets/{dataset_id}`
 
-## Hard Contract Enforcement
+## Core Functional Workflow
+1. User selects dataset in Streamlit UI.
+2. User asks a question (`/ask`) with selected output language.
+3. Backend loads schema/sample rows for selected table.
+4. Selected provider/model generates SQL + chart specs.
+5. SQL guardrails validate/rewrite SQL.
+6. SQL executes in read-only transaction.
+7. Selected provider/model generates final narrative from result rows.
+8. Backend logs interaction and returns table/charts/text.
+9. Frontend renders answer, charts, trust SQL, feedback.
 
-Implemented in backend tool layer (not trusting LLM output):
-- SELECT-only SQL
-- Exactly one allowlisted dataset table
-- Allowlisted columns only
-- Reject `SELECT *`
-- Enforce/clamp `LIMIT <= MAX_ROWS` (default 20)
-- Clamp selected columns to `MAX_COLS` (default 5)
-- Charts must be 1-4 and reference only result columns
-- Chart specs auto-regenerated if invalid
+## Streaming UX
+The app now supports progressive analysis via `POST /ask/stream`.
 
-## Setup
+Event flow:
+- `status`
+- `sql_complete`
+- `table`
+- `charts`
+- `answer_chunk`
+- `complete`
+- `error`
 
-## 1) Environment variables
+Frontend behavior:
+- shows step-by-step status updates,
+- renders table/charts before the full answer completes,
+- streams answer text progressively into the final answer area.
 
-Copy `.env.example` to `.env` and fill values:
+## SQL Safety Guardrails
+Implemented in `backend/app/sql_guardrails.py` and `backend/app/db.py`:
+- single statement only
+- only `SELECT` / `UNION SELECT`
+- exactly one allowed table
+- allowed columns only
+- reject `SELECT *`
+- enforce/clamp row and column limits
+- chart specs validated against result columns
+- SQL execution inside `SET TRANSACTION READ ONLY`
+- optional `SET LOCAL ROLE` via `RESTRICTED_QUERY_ROLE`
 
-```bash
-cp .env.example .env
-```
+## Upload Functionality (Active)
+`POST /datasets/upload` currently supports CSV upload and ingestion.
 
-Required vars:
+Behavior:
+- validates CSV extension, non-empty file, max size (`UPLOAD_MAX_MB`)
+- parses CSV, sanitizes column names
+- infers data types (`bigint`, `double precision`, `boolean`, `timestamptz`, `text`)
+- upload UI includes a simple checkbox:
+  - `Convert detected date-like text columns to proper datetime`
+- if checked, highly date-like text columns are converted to `timestamptz`
+- if unchecked, those columns stay as `text` and upload returns a warning
+- creates physical uploaded table
+- inserts rows in batches
+- creates dataset registry row in `public.datasets`
+- stores metadata in `public.dataset_metadata`
+- handles legacy/current key compatibility:
+  - `datasets`: `id` or `dataset_key`
+  - `dataset_metadata`: `dataset_id` or `dataset_key`
+
+Column metadata behavior:
+- upload auto-generates a description per column,
+- schema descriptions can be edited later and saved back to metadata,
+- descriptions are included in the SQL-generation prompt to improve semantic accuracy.
+
+## TEST MODE Policy
+`TEST_MODE` controls request throttling behavior.
+
+Current behavior in test mode:
+- `/ask` limited to **7 requests per 10 hours per IP**
+- localhost exempt (`127.0.0.1`, `::1`)
+
+## Frontend Notes
+Implemented in `frontend/app.py`:
+- dataset selector
+- upload panel
+- schema/sample preview
+- editable schema descriptions
+- analysis prompt + language selection
+- suggested-question buttons based on schema
+- result table and Plotly charts (line/bar/pie/table)
+- dashboard-style multi-chart layout with side-by-side charts
+- summary metrics cards focused on `Rows`, `Columns`, and meaningful aggregates
+- progressive streaming analysis UI
+- feedback panel
+- recent history retrieve/refresh cards
+
+Performance behavior:
+- `st.cache_data` for datasets/schema/history/download
+- lazy-load buttons for schema and history sections
+- pandas-native conversion before Plotly render for compatibility
+
+History behavior:
+- `Retrieve` loads the stored answer/table/charts/SQL from a previous interaction
+- `Refresh` re-runs the original question against the current dataset state
+- recent history is deduplicated by normalized question text per dataset, keeping the latest entry only
+
+Prompt handling:
+- obvious off-topic English prompts can be refused early
+- normal dataset questions are passed through to the LLM and SQL guardrails without a hardcoded domain keyword allowlist
+
+Provider/model behavior:
+- UI exposes a provider dropdown:
+  - `Groq`
+  - `DeepSeek`
+- UI exposes a model dropdown tied to the selected provider
+- current model lists:
+  - Groq:
+    - `openai/gpt-oss-120b`
+    - `qwen/qwen3-32b`
+  - DeepSeek:
+    - `deepseek-v4-flash`
+- default provider: `Groq`
+- default Groq model: `openai/gpt-oss-120b`
+
+Authentication / admin behavior:
+- app-level login can be enabled through `.env`
+- roles:
+  - `admin`
+  - `demo`
+- admin-only capability:
+  - delete uploaded datasets via `DELETE /datasets/{dataset_id}`
+- delete removes:
+  - uploaded table
+  - dataset metadata
+  - dataset registry row
+  - interaction history for that dataset
+
+## Environment Configuration
+Settings are loaded from `.env` via `backend/app/config.py`.
+
+Required:
 - `SUPABASE_DB_URL`
-- `GROQ_API_KEY`
-- `OPENAI_API_KEY`
+- provider keys as needed:
+  - `GROQ_API_KEY`
+  - `DEEPSEEK_API_KEY`
+  - `OPENAI_API_KEY` (only if you still use it)
 
-Defaults:
-- `GROQ_MODEL=moonshotai/kimi-k2-instruct-0905`
-- `OPENAI_MODEL=gpt-4o`
-- `TEST_MODE=true`
-- `MAX_ROWS=20`, `MAX_COLS=5`, `MIN_CHARTS=1`, `MAX_CHARTS=4`
+Common optional/controls:
+- `TEST_MODE`
+- `GROQ_MODEL`
+- `DEEPSEEK_MODEL`
+- `DEEPSEEK_BASE_URL`
+- `OPENAI_MODEL`
+- `MAX_ROWS`, `MAX_COLS`, `MIN_CHARTS`, `MAX_CHARTS`
+- `REQUEST_TIMEOUT_SECONDS`
+- `UPLOAD_MAX_MB`
+- `RESTRICTED_QUERY_ROLE`
+- `APP_ADMIN_USER`, `APP_ADMIN_PASSWORD`
+- `APP_DEMO_USER`, `APP_DEMO_PASSWORD`
 
-## 2) Supabase migrations + seed
+`.env.example` contains keys only (no secrets).
 
-Run in Supabase SQL editor in order:
-
-1. `supabase/migrations/001_create_app_tables.sql`
-2. `supabase/seeds/001_seed_test_mode.sql`
-
-If demo data tables do not yet exist, run:
-- `supabase/seeds/002_optional_demo_tables.sql`
-
-## 3) Run backend locally
-
+## Local Run
+### Backend
 ```bash
 cd backend
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 set -a; source ../.env; set +a
-PYTHONPATH=.. uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+PYTHONPATH=.. uvicorn app.main:app --host 127.0.0.1 --port 8010
 ```
 
-Health check:
-
-```bash
-curl http://localhost:8000/health
-```
-
-## 4) Run frontend locally
-
+### Frontend
 ```bash
 cd frontend
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-export BACKEND_URL=http://localhost:8000
-streamlit run app.py
+export BACKEND_URL=http://127.0.0.1:8010
+streamlit run app.py --server.port 8510 --server.baseUrlPath datat
 ```
 
-## Deploy
+## Database Setup
+Run in Supabase SQL editor:
+1. `supabase/migrations/001_create_app_tables.sql`
+2. `supabase/seeds/001_seed_test_mode.sql`
+3. (optional) `supabase/seeds/002_optional_demo_tables.sql`
 
-## Backend on Render
+## Known Scope / Limits
+- Upload format: CSV only
+- Upload description is still optional in current upload UI
+- Query quality depends on schema clarity and user prompt quality
+- Charts are constrained by post-guardrail result columns
 
-1. Create new Web Service from this repo.
-2. Root directory: `backend`
-3. Build command: `pip install -r requirements.txt`
-4. Start command: `PYTHONPATH=.. uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-5. Set env vars from `.env.example`.
-
-`backend/render.yaml` is included as a reference.
-
-## Frontend on Streamlit Cloud
-
-1. Create app from this repo.
-2. Main file path: `frontend/app.py`
-3. In Streamlit secrets, set:
-   - `BACKEND_URL = "https://<your-render-service>.onrender.com"`
-   - `HISTORY_LIMIT = 10`
-
-## TEST MODE behavior
-
-Frontend shows:
-- `TEST MODE: Uploads are disabled. Using sample datasets.`
-- `Using Supabase sample datasets`
-
-Backend blocks uploads (`/datasets/upload`) while `TEST_MODE=true`.
-
-## Switching TEST MODE off later (without rewrite)
-
-1. Set `TEST_MODE=false`.
-2. Implement upload ingestion flow behind `/datasets/upload`.
-3. Reuse existing contracts:
-   - Add new row in `datasets`
-   - Add corresponding `dataset_metadata`
-   - Existing `/datasets`, `/schema`, `/ask`, `/history`, `/feedback` continue unchanged.
-
-No core architecture rewrite required.
-
-## ASSUMPTIONS
-
-- Supabase already has one or more queryable demo data tables (for example `sales_demo`, `logistics_demo`).
-- Backend has direct Postgres access using `SUPABASE_DB_URL`.
-- For MVP safety, queries are restricted to a single dataset table and SELECT-only SQL.
-- `gpt-4o` is always called for final narrative (including empty-result responses), as required.
-- Upload UI and ingestion are intentionally disabled in TEST MODE but kept as a feature-flagged extension point.
+## Additional Documentation
+For full implementation detail and request flow, see `TECH_SPEC.md`.
